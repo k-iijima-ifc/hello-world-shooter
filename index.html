@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>HELLO WORLD - 激ムズシューティング</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    background: #05060d;
+    color: #e6f1ff;
+    font-family: "Segoe UI", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif;
+    overflow: hidden;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #wrap {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    background: radial-gradient(ellipse at 50% 30%, #0d1330 0%, #05060d 70%);
+    box-shadow: 0 0 60px rgba(80,120,255,0.25), inset 0 0 80px rgba(0,0,0,0.6);
+    max-width: 100%;
+    max-height: 100%;
+    touch-action: none;
+  }
+  #hud {
+    position: fixed;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 13px;
+    letter-spacing: 1px;
+    text-align: center;
+    text-shadow: 0 0 8px rgba(120,180,255,0.8);
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  #hud b { color: #7fffd4; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="480" height="720"></canvas>
+</div>
+<div id="hud">HELLO WORLD SHOOTER &nbsp;—&nbsp; 難易度: <b>激ムズ</b></div>
+<script>
+(() => {
+  const cv = document.getElementById('game');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+
+  // ---- input ----
+  const keys = {};
+  addEventListener('keydown', e => {
+    keys[e.key] = true;
+    if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault();
+    if ((state === 'title' || state === 'over' || state === 'clear') && (e.key === ' ' || e.key === 'Enter')) start();
+  }, {passive:false});
+  addEventListener('keyup', e => { keys[e.key] = false; });
+
+  // pointer (touch / mouse) control
+  let pointer = null;
+  function setPointer(e) {
+    const r = cv.getBoundingClientRect();
+    const t = e.touches ? e.touches[0] : e;
+    pointer = {
+      x: (t.clientX - r.left) * (W / r.width),
+      y: (t.clientY - r.top) * (H / r.height)
+    };
+  }
+  cv.addEventListener('mousedown', e => { setPointer(e); if (state !== 'play') start(); });
+  cv.addEventListener('mousemove', e => { if (pointer) setPointer(e); });
+  addEventListener('mouseup', () => pointer = null);
+  cv.addEventListener('touchstart', e => { e.preventDefault(); setPointer(e); if (state !== 'play') start(); }, {passive:false});
+  cv.addEventListener('touchmove', e => { e.preventDefault(); setPointer(e); }, {passive:false});
+  cv.addEventListener('touchend', e => { e.preventDefault(); pointer = null; }, {passive:false});
+
+  // ---- game state ----
+  let state = 'title';
+  let player, bullets, ebullets, enemies, particles, stars;
+  let tick, score, lives, wave, best = 0, invuln, gameSpeed;
+
+  function reset() {
+    player = { x: W/2, y: H - 90, r: 5, speed: 3.4, cool: 0 };
+    bullets = [];
+    ebullets = [];
+    enemies = [];
+    particles = [];
+    stars = [];
+    for (let i = 0; i < 90; i++) stars.push({ x: Math.random()*W, y: Math.random()*H, z: Math.random()*2+0.4 });
+    tick = 0; score = 0; lives = 3; wave = 0; invuln = 90; gameSpeed = 1;
+  }
+
+  function start() { reset(); state = 'play'; }
+
+  // ---- helpers ----
+  function spawnEnemy(type) {
+    const x = 40 + Math.random() * (W - 80);
+    enemies.push({
+      x, y: -30, r: 16, type,
+      hp: type === 'boss' ? 260 : (type === 'tank' ? 6 : 2),
+      maxhp: type === 'boss' ? 260 : (type === 'tank' ? 6 : 2),
+      t: Math.random()*Math.PI*2, cool: 0,
+      baseX: x, sp: 0.7 + Math.random()*0.6
+    });
+  }
+
+  function eShot(x, y, ang, spd, color) {
+    ebullets.push({ x, y, vx: Math.cos(ang)*spd, vy: Math.sin(ang)*spd, r: 5, color: color || '#ff5b7f' });
+  }
+
+  function burst(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random()*Math.PI*2, s = Math.random()*3+0.5;
+      particles.push({ x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s, life: 30, color });
+    }
+  }
+
+  // ---- update ----
+  function update() {
+    tick++;
+    gameSpeed = 1 + Math.min(score / 6000, 1.2); // ゲーム全体が徐々に加速
+
+    // stars
+    for (const s of stars) { s.y += s.z * 0.8; if (s.y > H) { s.y = 0; s.x = Math.random()*W; } }
+
+    // player move
+    let dx = 0, dy = 0;
+    if (keys['ArrowLeft'] || keys['a']) dx -= 1;
+    if (keys['ArrowRight'] || keys['d']) dx += 1;
+    if (keys['ArrowUp'] || keys['w']) dy -= 1;
+    if (keys['ArrowDown'] || keys['s']) dy += 1;
+    if (dx || dy) {
+      const l = Math.hypot(dx, dy);
+      player.x += (dx/l) * player.speed;
+      player.y += (dy/l) * player.speed;
+    }
+    if (pointer) {
+      player.x += (pointer.x - player.x) * 0.35;
+      player.y += (pointer.y - player.y) * 0.35;
+    }
+    player.x = Math.max(12, Math.min(W-12, player.x));
+    player.y = Math.max(40, Math.min(H-16, player.y));
+
+    // auto fire (自機は常時連射)
+    if (player.cool <= 0) {
+      bullets.push({ x: player.x - 6, y: player.y - 8, vy: -9 });
+      bullets.push({ x: player.x + 6, y: player.y - 8, vy: -9 });
+      player.cool = 5;
+    }
+    player.cool--;
+    if (invuln > 0) invuln--;
+
+    // player bullets
+    for (const b of bullets) b.y += b.vy;
+    bullets = bullets.filter(b => b.y > -10);
+
+    // spawns (激ムズ: 早くて多い)
+    const rate = Math.max(16, 46 - Math.floor(score/400));
+    if (tick % rate === 0 && enemies.filter(e=>e.type!=='boss').length < 14) {
+      const r = Math.random();
+      spawnEnemy(r < 0.2 ? 'tank' : (r < 0.55 ? 'zig' : 'straight'));
+    }
+    if (tick % 1500 === 1499) { wave++; spawnEnemy('boss'); }
+
+    // enemies
+    for (const e of enemies) {
+      e.t += 0.04;
+      if (e.type === 'boss') {
+        if (e.y < 110) e.y += 1.2;
+        else e.x = W/2 + Math.sin(e.t*0.6) * (W/2 - 60);
+        e.cool -= gameSpeed;
+        if (e.cool <= 0) {
+          // 弾幕: 回転リング
+          const n = 22;
+          for (let i = 0; i < n; i++) {
+            const a = (i/n)*Math.PI*2 + e.t;
+            eShot(e.x, e.y, a, 2.4*gameSpeed, '#ff8bd0');
+          }
+          // 自機狙い3way
+          const aim = Math.atan2(player.y - e.y, player.x - e.x);
+          for (let k = -1; k <= 1; k++) eShot(e.x, e.y, aim + k*0.22, 3.6*gameSpeed, '#ffd24a');
+          e.cool = 34;
+        }
+      } else {
+        e.y += e.sp * gameSpeed;
+        if (e.type === 'zig') e.x = e.baseX + Math.sin(e.t*2) * 60;
+        e.cool -= gameSpeed;
+        if (e.cool <= 0 && e.y > 0 && e.y < H*0.7) {
+          const aim = Math.atan2(player.y - e.y, player.x - e.x);
+          if (e.type === 'tank') {
+            for (let k = -2; k <= 2; k++) eShot(e.x, e.y, aim + k*0.16, 2.6*gameSpeed);
+          } else {
+            eShot(e.x, e.y, aim, 3.0*gameSpeed);
+          }
+          e.cool = e.type === 'tank' ? 70 : 90;
+        }
+      }
+    }
+    enemies = enemies.filter(e => e.y < H + 40 || e.type === 'boss');
+
+    // collisions: player bullets vs enemies
+    for (const b of bullets) {
+      for (const e of enemies) {
+        if (Math.abs(b.x - e.x) < e.r && Math.abs(b.y - e.y) < e.r) {
+          e.hp--; b.y = -999;
+          burst(b.x, b.y, '#8fd8ff', 3);
+          if (e.hp <= 0) {
+            score += e.type === 'boss' ? 1500 : (e.type === 'tank' ? 60 : 20);
+            burst(e.x, e.y, e.type === 'boss' ? '#ffd24a' : '#7fffd4', e.type === 'boss' ? 60 : 14);
+          }
+          break;
+        }
+      }
+    }
+    enemies = enemies.filter(e => e.hp > 0);
+
+    // enemy bullets move
+    for (const b of ebullets) { b.x += b.vx; b.y += b.vy; }
+    ebullets = ebullets.filter(b => b.x > -10 && b.x < W+10 && b.y > -10 && b.y < H+10);
+
+    // hit player (被弾判定は小さめ=当たると即ミス)
+    if (invuln <= 0) {
+      for (const b of ebullets) {
+        if (Math.hypot(b.x - player.x, b.y - player.y) < b.r + player.r) { hitPlayer(); break; }
+      }
+      for (const e of enemies) {
+        if (Math.hypot(e.x - player.x, e.y - player.y) < e.r + player.r) { hitPlayer(); break; }
+      }
+    }
+
+    // particles
+    for (const p of particles) { p.x += p.vx; p.y += p.vy; p.vy += 0.03; p.life--; }
+    particles = particles.filter(p => p.life > 0);
+
+    score++; // 生存ボーナス
+  }
+
+  function hitPlayer() {
+    lives--;
+    burst(player.x, player.y, '#ff5b7f', 40);
+    ebullets = []; // 被弾で敵弾クリア(救済)
+    invuln = 110;
+    player.x = W/2; player.y = H - 90;
+    if (lives < 0) {
+      best = Math.max(best, score);
+      state = 'over';
+    }
+  }
+
+  // ---- draw ----
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+
+    // stars
+    for (const s of stars) {
+      ctx.globalAlpha = 0.3 + s.z*0.3;
+      ctx.fillStyle = '#9fb8ff';
+      ctx.fillRect(s.x, s.y, s.z, s.z);
+    }
+    ctx.globalAlpha = 1;
+
+    if (state === 'title') { drawTitle(); return; }
+
+    // player bullets
+    ctx.fillStyle = '#8fe8ff';
+    for (const b of bullets) ctx.fillRect(b.x-2, b.y-8, 4, 10);
+
+    // enemies
+    for (const e of enemies) drawEnemy(e);
+
+    // enemy bullets
+    for (const b of ebullets) {
+      ctx.beginPath();
+      ctx.fillStyle = b.color;
+      ctx.shadowColor = b.color; ctx.shadowBlur = 8;
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+
+    // particles
+    for (const p of particles) {
+      ctx.globalAlpha = p.life/30;
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x-1.5, p.y-1.5, 3, 3);
+    }
+    ctx.globalAlpha = 1;
+
+    // player
+    if (state === 'play' && (invuln <= 0 || Math.floor(tick/4)%2)) drawPlayer();
+
+    drawUI();
+    if (state === 'over') drawOver();
+  }
+
+  function drawPlayer() {
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.fillStyle = '#7fffd4';
+    ctx.shadowColor = '#7fffd4'; ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.moveTo(0, -14);
+    ctx.lineTo(10, 12);
+    ctx.lineTo(0, 6);
+    ctx.lineTo(-10, 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    // hitbox core
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(0, 0, 2.5, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawEnemy(e) {
+    ctx.save();
+    ctx.translate(e.x, e.y);
+    if (e.type === 'boss') {
+      ctx.fillStyle = '#ff8bd0';
+      ctx.shadowColor = '#ff2f8e'; ctx.shadowBlur = 20;
+      ctx.beginPath(); ctx.arc(0, 0, e.r, 0, Math.PI*2); ctx.fill();
+      ctx.shadowBlur = 0;
+      // hp bar
+      ctx.fillStyle = '#3a0d22'; ctx.fillRect(-40, -e.r-14, 80, 5);
+      ctx.fillStyle = '#ff5b7f'; ctx.fillRect(-40, -e.r-14, 80*(e.hp/e.maxhp), 5);
+    } else {
+      ctx.fillStyle = e.type === 'tank' ? '#ffb347' : (e.type === 'zig' ? '#c88bff' : '#ff6b6b');
+      ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.moveTo(0, e.r*0.7);
+      ctx.lineTo(e.r, -e.r*0.7);
+      ctx.lineTo(-e.r, -e.r*0.7);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.shadowBlur = 0;
+  }
+
+  function drawUI() {
+    ctx.fillStyle = '#e6f1ff';
+    ctx.font = '14px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('SCORE ' + String(score).padStart(7,'0'), 12, 24);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#7fffd4';
+    let l = '';
+    for (let i = 0; i <= lives; i++) l += '▲';
+    ctx.fillText(l, W-12, 24);
+    ctx.fillStyle = '#9fb8ff';
+    ctx.fillText('WAVE ' + wave, W-12, 42);
+  }
+
+  function drawTitle() {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#7fffd4';
+    ctx.shadowColor = '#7fffd4'; ctx.shadowBlur = 20;
+    ctx.font = 'bold 46px "Segoe UI", sans-serif';
+    ctx.fillText('HELLO', W/2, H/2 - 60);
+    ctx.fillText('WORLD', W/2, H/2 - 8);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ff5b7f';
+    ctx.font = 'bold 22px "Segoe UI", sans-serif';
+    ctx.fillText('S H O O T E R', W/2, H/2 + 30);
+    ctx.fillStyle = '#ffd24a';
+    ctx.font = '16px "Segoe UI", sans-serif';
+    ctx.fillText('★ 難易度: 激ムズ ★', W/2, H/2 + 70);
+    ctx.fillStyle = '#e6f1ff';
+    ctx.font = '13px monospace';
+    if (Math.floor(tick/30)%2)
+      ctx.fillText('CLICK / TAP / SPACE で開始', W/2, H/2 + 120);
+    ctx.fillStyle = '#9fb8ff';
+    ctx.font = '11px monospace';
+    ctx.fillText('移動: 矢印 / WASD / ドラッグ', W/2, H/2 + 155);
+    ctx.fillText('弾は自動発射。中央の白点が当たり判定', W/2, H/2 + 175);
+    if (best) ctx.fillText('BEST ' + best, W/2, H/2 + 205);
+  }
+
+  function drawOver() {
+    ctx.fillStyle = 'rgba(5,6,13,0.72)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ff5b7f';
+    ctx.shadowColor = '#ff5b7f'; ctx.shadowBlur = 16;
+    ctx.font = 'bold 40px "Segoe UI", sans-serif';
+    ctx.fillText('GAME OVER', W/2, H/2 - 30);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#e6f1ff';
+    ctx.font = '18px monospace';
+    ctx.fillText('SCORE ' + score, W/2, H/2 + 10);
+    ctx.fillStyle = '#ffd24a';
+    ctx.fillText('BEST  ' + best, W/2, H/2 + 38);
+    ctx.fillStyle = '#7fffd4';
+    ctx.font = '13px monospace';
+    if (Math.floor(tick/30)%2)
+      ctx.fillText('CLICK / TAP / SPACE でリトライ', W/2, H/2 + 80);
+  }
+
+  // ---- loop ----
+  function loop() {
+    if (state === 'play') update();
+    else { tick++; for (const s of stars || []) { s.y += s.z*0.3; if (s.y>H){s.y=0;s.x=Math.random()*W;} } }
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  reset();
+  state = 'title';
+  loop();
+})();
+</script>
+</body>
+</html>
